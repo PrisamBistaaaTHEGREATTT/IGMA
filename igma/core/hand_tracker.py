@@ -39,6 +39,15 @@ class HandTracker:
             raise TrackerError(
                 "MediaPipe/OpenCV not installed. Run: pip install -r requirements.txt"
             ) from exc
+        if not hasattr(mp, "solutions"):
+            # MediaPipe 1.x removed the legacy solutions API this tracker
+            # uses. Fail loudly with the fix instead of AttributeError
+            # killing the vision thread silently.
+            raise TrackerError(
+                "Installed MediaPipe has no 'solutions' API (MediaPipe 1.x "
+                "removed it). Install the pinned version: "
+                'pip install "mediapipe==0.10.21" "numpy<2"'
+            )
         self._cv2 = cv2
         self._hands = mp.solutions.hands.Hands(
             static_image_mode=False,

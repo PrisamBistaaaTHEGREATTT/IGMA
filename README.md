@@ -88,7 +88,7 @@ fed exclusively by real recognition events.
 
 ## Tech stack
 
-Python 3.10+ · OpenCV · MediaPipe Hands · PyAutoGUI · PySide6 · NumPy ·
+Python 3.10-3.12 (MediaPipe has no 3.13+ wheels) · OpenCV · MediaPipe Hands · PyAutoGUI · PySide6 · NumPy ·
 Pillow · pynput · SQLite (stdlib). Optional: pygetwindow (window control),
 screen-brightness-control, psutil (CPU/memory), pycaw.
 

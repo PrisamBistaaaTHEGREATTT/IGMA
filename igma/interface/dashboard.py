@@ -51,6 +51,8 @@ class _Bridge(QObject):
 
     gesture = Signal(str, float, object)
     error = Signal(str)
+    camera_state = Signal(str)
+    frame = Signal(object)
 
 
 class BarChart(QWidget):
@@ -116,12 +118,17 @@ class Dashboard(QMainWindow):
         self.overlay = Overlay(app)
         self._bridge = _Bridge()
         self._bridge.gesture.connect(self._on_gesture)
-        self._bridge.error.connect(lambda msg: QMessageBox.warning(self, "IGMA", msg))
+        self._bridge.error.connect(self._on_camera_error)
+        self._bridge.camera_state.connect(self._on_camera_state)
+        self._bridge.frame.connect(self._on_frame)
         app.events.subscribe(
             "gesture",
             lambda _e, p: self._bridge.gesture.emit(p["gesture"], p["confidence"], p["action"]),
         )
         app.events.subscribe("error", lambda _e, msg: self._bridge.error.emit(str(msg)))
+        app.events.subscribe(
+            "camera_state", lambda _e, state: self._bridge.camera_state.emit(str(state)))
+        app.events.subscribe("frame", lambda _e, frame: self._bridge.frame.emit(frame))
 
         self.nav = QListWidget()
         self.nav.addItems(SECTIONS)
@@ -170,6 +177,11 @@ class Dashboard(QMainWindow):
         self.perf_label = QLabel("Performance: no data yet")
         self.perf_label.setObjectName("muted")
         layout.addWidget(self.perf_label)
+        self.preview_label = QLabel("Camera preview — off")
+        self.preview_label.setMinimumHeight(240)
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setObjectName("muted")
+        layout.addWidget(self.preview_label)
         row = QHBoxLayout()
         self.start_button = QPushButton("Start camera")
         self.start_button.setObjectName("primary")
@@ -341,13 +353,50 @@ class Dashboard(QMainWindow):
             QMessageBox.warning(self, "IGMA", str(exc))
 
     def _toggle_camera(self) -> None:
-        if self.app.camera_connected:
+        # Button text is driven by the camera state machine (see
+        # _on_camera_state), never set optimistically here.
+        state = self.app.camera_state.value
+        if state in ("starting", "running"):
             self.app.stop()
-            self.start_button.setText("Start camera")
         else:
             self.app.start(on_error=lambda msg: self._bridge.error.emit(msg))
-            self.start_button.setText("Stop camera")
             self.overlay.show()
+
+    def _on_camera_state(self, state: str) -> None:
+        labels = {
+            "stopped": ("Start camera", True),
+            "starting": ("Starting camera… (click to cancel)", True),
+            "running": ("Stop camera", True),
+            "error": ("Retry camera", True),
+        }
+        text, enabled = labels.get(state, ("Start camera", True))
+        self.start_button.setText(text)
+        self.start_button.setEnabled(enabled)
+        if state in ("stopped", "error"):
+            self.preview_label.setText(
+                "Camera preview — error (see message)" if state == "error"
+                else "Camera preview — off")
+            self.preview_label.clear()
+
+    def _on_camera_error(self, msg: str) -> None:
+        self._on_camera_state("error")
+        QMessageBox.warning(self, "IGMA camera", msg)
+
+    def _on_frame(self, frame) -> None:
+        """Render a BGR numpy frame into the preview label (UI thread)."""
+        try:
+            from PySide6.QtGui import QImage, QPixmap
+
+            height, width = frame.shape[:2]
+            image = QImage(frame.data, width, height, frame.strides[0],
+                           QImage.Format.Format_BGR888)
+            pixmap = QPixmap.fromImage(image.copy()).scaled(
+                self.preview_label.width(), 360,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation)
+            self.preview_label.setPixmap(pixmap)
+        except Exception:  # noqa: BLE001 - preview must never break control
+            logger.exception("Preview frame render failed")
 
     def _toggle_arm(self, armed: bool) -> None:
         if armed:
@@ -416,7 +465,7 @@ class Dashboard(QMainWindow):
         control = "STOPPED (F9 to reactivate)" if app.dispatcher.emergency_stopped else (
             "paused" if app.paused else "active")
         self.status_label.setText(
-            f"Camera: {'connected' if app.camera_connected else 'off'} · "
+            f"Camera: {app.camera_state.value} · "
             f"Mode: {app.mode} · Control: {control}")
         self.gesture_label.setText(f"Gesture: {app.current_gesture.value}")
         self.confidence_bar.setValue(int(app.current_confidence * 100))

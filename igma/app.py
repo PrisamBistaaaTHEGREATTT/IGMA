@@ -9,6 +9,7 @@ F9 reactivates. The overlay button calls the same methods.
 
 from __future__ import annotations
 
+import enum
 import logging
 import threading
 import time
@@ -37,6 +38,15 @@ from igma.platform.windows_adapter import WindowsAdapter
 from igma.studio.gesture_profiles import ProfileStore
 
 logger = logging.getLogger(__name__)
+
+
+class CameraState(enum.Enum):
+    """Camera startup state machine: STOPPED -> STARTING -> RUNNING | ERROR."""
+
+    STOPPED = "stopped"
+    STARTING = "starting"
+    RUNNING = "running"
+    ERROR = "error"
 
 
 class IgmaApp:
@@ -87,7 +97,9 @@ class IgmaApp:
             on_event=self._on_gesture_event,
         )
         self.paused = False
-        self.camera_connected = False
+        self.camera_state = CameraState.STOPPED
+        self.camera_error: str | None = None
+        self._state_lock = threading.Lock()
         self.current_gesture = Gesture.NONE
         self.current_confidence = 0.0
         self._last_tip: tuple[float, float] | None = None
@@ -102,6 +114,21 @@ class IgmaApp:
             self.context.switch(start_mode, source="manual")
 
     # -- state ----------------------------------------------------------
+    @property
+    def camera_connected(self) -> bool:
+        """True only in RUNNING (camera open AND first frame captured)."""
+        return self.camera_state is CameraState.RUNNING
+
+    def _set_camera_state(self, state: CameraState, error: str | None = None) -> None:
+        with self._state_lock:
+            previous = self.camera_state
+            self.camera_state = state
+            self.camera_error = error if state is CameraState.ERROR else None
+        logger.info("[camera] state %s -> %s%s", previous.value, state.value,
+                    f" error={error}" if error else "")
+        self.events.publish("camera_state", state.value)
+        self.events.publish("camera", state is CameraState.RUNNING)
+
     @property
     def mode(self) -> str:
         return self.context.active_mode
@@ -236,53 +263,91 @@ class IgmaApp:
         return False
 
     # -- camera thread ----------------------------------------------------
-    def run_camera(self, on_error: Callable[[str], None] | None = None) -> None:
-        """Blocking camera loop; run in a thread via start()."""
-        from igma.core.hand_tracker import HandTracker, TrackerError
+    def run_camera(self, on_error: Callable[[str], None] | None = None,
+                   camera_factory=None, tracker_factory=None) -> None:
+        """Blocking camera loop; run in a thread via start().
 
-        camera = CameraManager(
+        RUNNING is only set after the camera opened AND delivered its first
+        frame (CameraManager.open validates that). Any failure lands in
+        ERROR with the message published — nothing is swallowed.
+        """
+        from igma.core.hand_tracker import HandTracker
+
+        camera = (camera_factory or (lambda: CameraManager(
             index=int(self.settings.get("camera_index", 0)),
             width=int(self.settings.get("camera_width", 1280)),
             height=int(self.settings.get("camera_height", 720)),
-        )
-        tracker = HandTracker()
+        )))()
+        tracker = (tracker_factory or HandTracker)()
+        frames_seen = 0
+        last_preview = 0.0
         try:
-            camera.open()
-            self.camera_connected = True
-            self.events.publish("camera", True)
+            logger.info("[camera] stage=thread-start thread=%s index=%s",
+                        threading.current_thread().name,
+                        getattr(camera, "index", "?"))
+            camera.open()  # raises unless a real first frame was captured
+            tracker_ready = getattr(tracker, "_ensure", None)
+            if callable(tracker_ready):
+                tracker_ready()  # fail fast on tracker/API problems too
+            self._set_camera_state(CameraState.RUNNING)
             for frame in camera.frames():
                 if self._stop.is_set():
                     break
+                frames_seen += 1
+                now = time.monotonic()
+                if now - last_preview >= 0.1:  # ~10 fps preview for the UI
+                    last_preview = now
+                    self.events.publish("frame", frame)
                 landmarks = tracker.process(frame)
                 self.process_landmarks(landmarks)
-        except (CameraError, TrackerError) as exc:
-            logger.error("%s", exc)
+            logger.info("[camera] stage=loop-exit frames=%d stop=%s",
+                        frames_seen, self._stop.is_set())
+            if not self._stop.is_set() and frames_seen == 0:
+                raise CameraError("Camera opened but delivered no frames.")
+            self._set_camera_state(CameraState.STOPPED)
+        except Exception as exc:  # noqa: BLE001 - surface EVERY startup failure
+            message = str(exc) or f"{type(exc).__name__} during camera startup"
+            logger.exception("[camera] stage=failed error=%s: %s",
+                             type(exc).__name__, message)
+            self._set_camera_state(CameraState.ERROR, message)
             if on_error:
-                on_error(str(exc))
-            self.events.publish("error", str(exc))
+                on_error(message)
+            self.events.publish("error", message)
         finally:
-            self.camera_connected = False
-            self.events.publish("camera", False)
-            tracker.close()
-            camera.close()
-            self.mouse.release_drag()
+            try:
+                tracker.close()
+            finally:
+                camera.close()
+                self.mouse.release_drag()
 
-    def start(self, on_error: Callable[[str], None] | None = None) -> None:
+    def start(self, on_error: Callable[[str], None] | None = None) -> bool:
+        """Begin camera startup. Returns False if already starting/running."""
+        if self.camera_state in (CameraState.STARTING, CameraState.RUNNING):
+            logger.info("[camera] start ignored; state=%s", self.camera_state.value)
+            return False
         if self._thread and self._thread.is_alive():
-            return
+            self._thread.join(timeout=3.0)
         self._stop.clear()
+        self._set_camera_state(CameraState.STARTING)
         self._thread = threading.Thread(
             target=self.run_camera, args=(on_error,), name="igma-vision", daemon=True
         )
         self._thread.start()
+        logger.info("[camera] stage=thread-launched name=igma-vision alive=%s",
+                    self._thread.is_alive())
         self.start_hotkeys()
+        return True
 
     def stop(self) -> None:
         self._stop.set()
         self.mouse.release_drag()
         if self._thread:
             self._thread.join(timeout=3.0)
+            if self._thread.is_alive():
+                logger.warning("[camera] vision thread did not exit within 3s")
             self._thread = None
+        if self.camera_state is not CameraState.ERROR:
+            self._set_camera_state(CameraState.STOPPED)
         self.stop_hotkeys()
 
     # -- global hotkeys (F8/F9 + mode keys) -------------------------------

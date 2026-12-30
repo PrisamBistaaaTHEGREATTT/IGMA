@@ -1,9 +1,9 @@
 # IGMA V3 runtime dependencies (Windows desktop target; core logic is stdlib)
-opencv-python>=4.8
-mediapipe>=0.10
+opencv-python>=4.8,<5
+mediapipe==0.10.21  # legacy solutions API; 1.x removed mp.solutions
 pyautogui>=0.9.54
 PySide6>=6.6
-numpy>=1.26
+numpy>=1.26,<2  # mediapipe 0.10.21 requires numpy<2
 Pillow>=10.0
 pynput>=1.7
 # Optional extras (capability-detected at runtime):

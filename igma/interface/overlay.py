@@ -61,7 +61,7 @@ class Overlay(QWidget):
 
     def refresh(self) -> None:
         app = self.app
-        camera = "connected" if app.camera_connected else "off"
+        camera = app.camera_state.value
         control = "STOPPED" if app.dispatcher.emergency_stopped else (
             "paused" if app.paused else "active")
         self.status_label.setText(f"Camera: {camera} · Control: {control}")

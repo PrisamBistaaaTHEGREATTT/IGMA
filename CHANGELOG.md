@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Camera startup: Start changed the button but the camera never activated.
+  Root cause chain: unbounded `mediapipe>=0.10` installs MediaPipe 1.x,
+  which removed the legacy `mp.solutions` API; the resulting AttributeError
+  killed the vision thread silently because only CameraError/TrackerError
+  were caught, and the dashboard had already set "Stop camera"
+  optimistically. Now: mediapipe pinned to 0.10.21 (numpy<2), tracker fails
+  loudly with the fix, every startup exception surfaces, a real
+  STOPPED/STARTING/RUNNING/ERROR state machine drives the button (RUNNING
+  only after the first captured frame), Windows tries CAP_DSHOW first,
+  occupied/no-frame cameras produce a clear diagnostic, staged timestamped
+  startup logging, and a live camera preview on the Overview page.
+  Requires Python 3.10-3.12 (MediaPipe has no 3.13+ wheels).
+
 ## [3.0.0] - 2026-12-30
 
 Initial release of IGMA V3 — Universal Gesture Interaction Platform.
