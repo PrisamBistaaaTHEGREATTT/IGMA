@@ -1,0 +1,13 @@
+# IGMA V3 runtime dependencies (Windows desktop target; core logic is stdlib)
+opencv-python>=4.8
+mediapipe>=0.10
+pyautogui>=0.9.54
+PySide6>=6.6
+numpy>=1.26
+Pillow>=10.0
+pynput>=1.7
+# Optional extras (capability-detected at runtime):
+# pygetwindow>=0.0.9            # spatial window control (Windows)
+# screen-brightness-control>=0.22  # brightness control
+# psutil>=5.9                   # CPU/memory analytics
+# pycaw>=20230407               # fine-grained Windows volume (future use)

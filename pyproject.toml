@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "igma"
+version = "3.0.0"
+description = "IGMA — Iron Gesture Mouse Agent: Universal Gesture Interaction Platform"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+runtime = [
+  "opencv-python>=4.8", "mediapipe>=0.10", "pyautogui>=0.9.54",
+  "PySide6>=6.6", "numpy>=1.26", "Pillow>=10.0", "pynput>=1.7",
+]
+windows = ["pygetwindow>=0.0.9", "screen-brightness-control>=0.22", "psutil>=5.9"]
+
+[tool.setuptools.packages.find]
+include = ["igma*"]
+
+[tool.setuptools.package-data]
+"igma.config" = ["*.json"]
